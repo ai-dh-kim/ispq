@@ -77,8 +77,6 @@ const NIA_NOTE =
 // 날짜별 값이 담는 기간(windowNote) — 차트 상단 공지 문장. 2026-11-11 출처별 실측 확인.
 const CFSPEED_WINDOW =
   '국내 3사(LG U+·KT·SK브로드밴드)의 각 날짜 값은 그날 하루 측정의 중앙값입니다(Cloudflare가 공개한 측정 원자료로 계산, 주 1회 갱신이라 최근 최대 7일은 비어 있을 수 있음). 해외 사업자는 Cloudflare가 하루치를 주지 않아, 각 날짜 값이 그날까지 직전 90일 누적입니다. 표본 수는 국내 3사만 툴팁에 표시됩니다.';
-const CFSPEED_KR_ONLY =
-  '국내 3사(LG U+·KT·SK브로드밴드)만 제공합니다. 각 날짜 값은 그날 하루 측정으로 계산합니다(Cloudflare가 공개한 측정 원자료, 주 1회 갱신이라 최근 최대 7일은 비어 있을 수 있음). 해외 사업자는 원자료를 조회하지 않아 비어 있습니다.';
 const NIA_WINDOW =
   '각 날짜 값은 그날까지의 최근 한 달 집계입니다(NIA가 월간·분기 집계만 공개해 하루 값은 얻을 수 없음). 하루 사이 변화가 작게 나타납니다.';
 const STEAM_WINDOW =
@@ -132,27 +130,6 @@ export const METRICS: MetricDef[] = [
   { id: 'uploadBandwidth', name: '업로드 속도', source: 'cfspeed', unit: 'Mbps', higherIsBetter: true, hard: { min: 0, max: 10000 }, dailyCadence: true, windowNote: CFSPEED_WINDOW, cumulativeNote: CFSPEED_CUM,
     cite: { grade: 'A', basis: 'Cloudflare Speed Test(speed.cloudflare.com): 국내 3사는 측정 원자료로 계산한 그날 하루 값, 해외는 직전 90일 누적(업로드 속도 실측)', url: 'https://radar.cloudflare.com/quality',
       note: '※ 사용자가 자발적으로 실행한 스피드테스트 집계라 측정자 자기선택·WiFi/단말 영향이 있습니다. 가입 상품 속도가 아닌 체감 업로드 속도이며, ISP 간 상대·추세 비교용입니다.' } },
-  // --- 2026-12-01 추가: 이용자 단위 속도 · 기준 충족 비율 (국내 3사, 원자료 주 1회) ---
-  // 이용자 단위: 같은 날 같은 주소의 측정을 1명으로 묶음 → 자주 재는 이용자가 값을 좌우하지 않게(Opensignal식 이용자 집계에 대응).
-  { id: 'downloadBandwidthUser', name: '다운로드 속도 (이용자 단위)', source: 'cfspeed', unit: 'Mbps', higherIsBetter: true, hard: { min: 0, max: 10000 }, dailyCadence: true, windowNote: CFSPEED_KR_ONLY,
-    cite: { grade: 'B', basis: 'Cloudflare Speed Test 측정 원자료: 같은 날 같은 주소의 측정을 이용자 1명으로 묶어(그 사람의 중앙값) 이용자들의 중앙값을 계산', url: 'https://github.com/m-lab/etl-schema',
-      note: '※ 측정 단위 다운로드 속도와 같은 원자료지만, 한 사람이 여러 번 잰 측정을 한 번으로 셉니다. 툴팁의 표본 수는 이용자 수이며, 이용자가 30명 미만인 날은 비웁니다. 주소는 집계에만 쓰고 저장하지 않습니다.' } },
-  { id: 'uploadBandwidthUser', name: '업로드 속도 (이용자 단위)', source: 'cfspeed', unit: 'Mbps', higherIsBetter: true, hard: { min: 0, max: 10000 }, dailyCadence: true, windowNote: CFSPEED_KR_ONLY,
-    cite: { grade: 'B', basis: 'Cloudflare Speed Test 측정 원자료: 같은 날 같은 주소의 측정을 이용자 1명으로 묶어(그 사람의 중앙값) 이용자들의 중앙값을 계산', url: 'https://github.com/m-lab/etl-schema',
-      note: '※ 측정 단위 업로드 속도와 같은 원자료지만, 한 사람이 여러 번 잰 측정을 한 번으로 셉니다. 툴팁의 표본 수는 이용자 수이며, 이용자가 30명 미만인 날은 비웁니다.' } },
-  // 기준 충족 비율: 평균·중앙값 대신 "측정의 몇 %가 기준을 넘었나"(Opensignal Consistent Quality에 대응하는 개념).
-  { id: 'share100', name: '다운로드 100M 이상 측정 비율', source: 'cfspeed', unit: '%', higherIsBetter: true, hard: { min: 0, max: 100 }, dailyCadence: true, windowNote: CFSPEED_KR_ONLY,
-    cite: { grade: 'C', basis: 'Cloudflare Speed Test 측정 원자료: 그날 측정 중 다운로드 100Mbps 이상인 측정의 비율(임계값 100Mbps 적용)', url: 'https://github.com/cloudflare/speedtest',
-      note: '※ 평균은 소수의 초고속 측정에 끌려가지만, 비율은 "대부분의 이용자가 일정 속도 이상을 받는가"를 보여 줍니다.' } },
-  { id: 'streamingGood', name: '스트리밍 품질 양호 비율', source: 'cfspeed', unit: '%', higherIsBetter: true, hard: { min: 0, max: 100 }, dailyCadence: true, windowNote: CFSPEED_KR_ONLY,
-    cite: { grade: 'B', basis: 'Cloudflare Speed Test 측정 원자료: Cloudflare가 측정마다 매긴 스트리밍 품질 등급이 great·good인 비율', url: 'https://developers.cloudflare.com/speed/aim/',
-      note: '※ 등급은 Cloudflare가 측정마다 속도·지연·지터·패킷손실을 종합해 매깁니다(AIM 점수). 분모는 등급이 매겨진 측정입니다.' } },
-  { id: 'gamingGood', name: '게임 품질 양호 비율', source: 'cfspeed', unit: '%', higherIsBetter: true, hard: { min: 0, max: 100 }, dailyCadence: true, windowNote: CFSPEED_KR_ONLY,
-    cite: { grade: 'B', basis: 'Cloudflare Speed Test 측정 원자료: Cloudflare가 측정마다 매긴 게임 품질 등급이 great·good인 비율', url: 'https://developers.cloudflare.com/speed/aim/',
-      note: '※ 게임 등급은 지연·지터·패킷손실에 특히 민감합니다. 분모는 등급이 매겨진 측정입니다.' } },
-  { id: 'voipGood', name: '영상통화 품질 양호 비율', source: 'cfspeed', unit: '%', higherIsBetter: true, hard: { min: 0, max: 100 }, dailyCadence: true, windowNote: CFSPEED_KR_ONLY,
-    cite: { grade: 'B', basis: 'Cloudflare Speed Test 측정 원자료: Cloudflare가 측정마다 매긴 영상통화(실시간 통신) 품질 등급이 great·good인 비율', url: 'https://developers.cloudflare.com/speed/aim/',
-      note: '※ 분모는 등급이 매겨진 측정입니다.' } },
   // 부하 시 지연(버퍼블로트): 다운/업로드 진행 중 측정한 지연. 유휴 RTT와의 차이가 클수록 동시사용 체감 악화.
   { id: 'loadedLatency', name: '부하 시 지연 (버퍼블로트)', source: 'cfspeed', unit: 'ms', higherIsBetter: false, hard: { min: 0, max: 2000 }, dailyCadence: true, windowNote: CFSPEED_WINDOW, cumulativeNote: CFSPEED_CUM,
     cite: { grade: 'A', basis: 'Cloudflare Speed Test: 전송(다운/업로드) 진행 중 측정한 지연(loaded latency) — 국내 3사는 측정 원자료로 계산한 그날 하루 값, 해외는 직전 90일 누적', url: 'https://radar.cloudflare.com/quality',
