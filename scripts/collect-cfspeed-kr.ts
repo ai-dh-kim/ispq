@@ -15,6 +15,12 @@
 //   부하 지연 = max(다운로드 중 마지막 20개 중앙값, 업로드 중 마지막 20개 중앙값) · 부하 지터 = max(다운, 업)
 //   패킷 손실 = lossRatio × 100(%)
 // 하루 값 = 그날(UTC, 원자료 date 열) 측정들의 중앙값. n = 그날 측정 수.
+// 2026-12-01 추가(같은 조회에 열만 더함 — 조회 횟수는 그대로 주 1회):
+//   이용자 단위: 같은 날 + 같은 주소(clientAddress) = 이용자 1명. 그 사람의 그날 측정 중앙값을 낸 뒤 이용자들의 중앙값(ubd/ubu).
+//     u = 그날 이용자 수. u < USER_MIN_N인 날은 값을 비운다(표본 부족). 주소는 집계에만 쓰고 결과·캐시에는 남기지 않는다.
+//     '같은 날'로 묶는 이유: 가정용 IP는 가끔 바뀌어 장기간 묶으면 한 집이 여러 명으로 부풀기 때문.
+//   기준 충족 비율(%): s100 = 다운로드 100Mbps 이상 측정 비율, sg/gg/vg = Cloudflare 용도별 품질 등급(스트리밍·게임·영상통화)이
+//     great·good인 측정 비율(분모는 등급이 매겨진 측정).
 // ⚠️ Radar 집계 방식은 비공개라 같은 90일로 계산해도 Radar와 값이 다르다(다운로드 +5~10%, 부하 지연 정의 차이).
 //
 // 실행: node scripts/collect-cfspeed-kr.ts  (MLAB_BQ_KEY / MLAB_BQ_PROJECT 필요 — M-Lab 수집과 같은 서비스계정)
@@ -29,7 +35,9 @@ const OUT = resolve(__dir, '../public/cfspeed_daily_cache.json');
 const DAY = 86400000;
 const KEEP_DAYS = 800; // 다른 캐시와 같은 약 2년. 조회 비용은 기간과 무관.
 // 과금 상한. 2026-11 실측 143.7GB/회, 테이블이 커지면 늘어난다. 넘으면 실행 거부 → 워크플로 빨간불로 알게 된다.
-const MAX_BILLED_GB = Number(process.env.CFSPEED_MAX_GB) || 250;
+// 2026-12-01: 주소·품질 등급 열 추가로 읽는 양이 늘어 250 → 400.
+const MAX_BILLED_GB = Number(process.env.CFSPEED_MAX_GB) || 400;
+const USER_MIN_N = 30; // 이용자 단위 하루 값을 낼 최소 이용자 수
 
 const KEY = process.env.MLAB_BQ_KEY;
 const PROJECT = process.env.MLAB_BQ_PROJECT;
@@ -70,7 +78,8 @@ CREATE TEMP FUNCTION pctl(arr ARRAY<FLOAT64>, p FLOAT64) AS ((
 CREATE TEMP FUNCTION last20(arr ARRAY<FLOAT64>) AS (
   ARRAY(SELECT x FROM UNNEST(arr) x WITH OFFSET o WHERE o >= ARRAY_LENGTH(arr) - 20));
 WITH raw AS (
-  SELECT date, clientASN,
+  SELECT date, clientASN, clientAddress AS addr,
+    LOWER(streamingScore.classification) AS sc, LOWER(gamingScore.classification) AS gc, LOWER(voipScore.classification) AS vc,
     pctl(ARRAY(SELECT b FROM UNNEST(download.bps) b WHERE b > 0), 0.9) / 1e6 AS bd,
     pctl(ARRAY(SELECT b FROM UNNEST(upload.bps) b WHERE b > 0), 0.9) / 1e6 AS bu,
     pctl(latencyMs, 0.5) AS li,
@@ -84,21 +93,41 @@ WITH raw AS (
 tests AS (
   -- GREATEST는 인자 하나라도 NULL이면 NULL이라, 다운·업 중 한쪽만 측정된 건이 통째로 빠졌다(2026-11-11 수정).
   -- 한쪽이 없으면 있는 쪽 값을 쓴다(둘 다 없으면 NULL).
-  SELECT date, clientASN, bd, bu, li, ji, pl,
+  SELECT date, clientASN, addr, sc, gc, vc, bd, bu, li, ji, pl,
     GREATEST(COALESCE(dll, ull), COALESCE(ull, dll)) AS ll,
     GREATEST(COALESCE(djl, ujl), COALESCE(ujl, djl)) AS jl
   FROM raw
+),
+tagged AS (
+  SELECT m.isp, t.* EXCEPT (clientASN) FROM tests t JOIN UNNEST([${MAP_SQL}]) m ON t.clientASN = m.asn
+),
+tday AS (
+  SELECT isp, date, COUNT(*) AS n,
+    pctl(ARRAY_AGG(bd IGNORE NULLS), 0.5) AS bd, pctl(ARRAY_AGG(bu IGNORE NULLS), 0.5) AS bu,
+    pctl(ARRAY_AGG(li IGNORE NULLS), 0.5) AS li, pctl(ARRAY_AGG(ll IGNORE NULLS), 0.5) AS ll,
+    pctl(ARRAY_AGG(ji IGNORE NULLS), 0.5) AS ji, pctl(ARRAY_AGG(jl IGNORE NULLS), 0.5) AS jl,
+    pctl(ARRAY_AGG(pl IGNORE NULLS), 0.5) AS pl,
+    SAFE_DIVIDE(COUNTIF(bd >= 100), COUNTIF(bd IS NOT NULL)) * 100 AS s100,
+    SAFE_DIVIDE(COUNTIF(sc IN ('great', 'good')), COUNTIF(sc IN ('great', 'good', 'average', 'bad', 'poor'))) * 100 AS sg,
+    SAFE_DIVIDE(COUNTIF(gc IN ('great', 'good')), COUNTIF(gc IN ('great', 'good', 'average', 'bad', 'poor'))) * 100 AS gg,
+    SAFE_DIVIDE(COUNTIF(vc IN ('great', 'good')), COUNTIF(vc IN ('great', 'good', 'average', 'bad', 'poor'))) * 100 AS vg
+  FROM tagged GROUP BY isp, date
+),
+users AS ( -- 같은 날 + 같은 주소 = 이용자 1명(그 사람의 그날 측정 중앙값)
+  SELECT isp, date, pctl(ARRAY_AGG(bd IGNORE NULLS), 0.5) AS bd, pctl(ARRAY_AGG(bu IGNORE NULLS), 0.5) AS bu
+  FROM tagged WHERE addr IS NOT NULL GROUP BY isp, date, addr
+),
+uday AS (
+  SELECT isp, date, COUNT(*) AS u, pctl(ARRAY_AGG(bd IGNORE NULLS), 0.5) AS ubd, pctl(ARRAY_AGG(bu IGNORE NULLS), 0.5) AS ubu
+  FROM users GROUP BY isp, date
 )
-SELECT m.isp, UNIX_MILLIS(TIMESTAMP(t.date)) AS day, COUNT(*) AS n,
-  pctl(ARRAY_AGG(t.bd IGNORE NULLS), 0.5) AS bd, pctl(ARRAY_AGG(t.bu IGNORE NULLS), 0.5) AS bu,
-  pctl(ARRAY_AGG(t.li IGNORE NULLS), 0.5) AS li, pctl(ARRAY_AGG(t.ll IGNORE NULLS), 0.5) AS ll,
-  pctl(ARRAY_AGG(t.ji IGNORE NULLS), 0.5) AS ji, pctl(ARRAY_AGG(t.jl IGNORE NULLS), 0.5) AS jl,
-  pctl(ARRAY_AGG(t.pl IGNORE NULLS), 0.5) AS pl
-FROM tests t JOIN UNNEST([${MAP_SQL}]) m ON t.clientASN = m.asn
-GROUP BY m.isp, day
-ORDER BY m.isp, day`;
+SELECT d.isp, UNIX_MILLIS(TIMESTAMP(d.date)) AS day, d.n, d.bd, d.bu, d.li, d.ll, d.ji, d.jl, d.pl,
+  d.s100, d.sg, d.gg, d.vg, u.u, u.ubd, u.ubu
+FROM tday d LEFT JOIN uday u ON u.isp = d.isp AND u.date = d.date
+ORDER BY d.isp, day`;
 
-type DaySnap = { n: number; bd?: number; bu?: number; li?: number; ll?: number; ji?: number; jl?: number; pl?: number };
+type DaySnap = { n: number; bd?: number; bu?: number; li?: number; ll?: number; ji?: number; jl?: number; pl?: number;
+  s100?: number; sg?: number; gg?: number; vg?: number; u?: number; ubd?: number; ubu?: number };
 
 async function runQuery(token: string): Promise<{ rows: Record<string, string | null>[]; billedGb: number }> {
   const base = `https://bigquery.googleapis.com/bigquery/v2/projects/${PROJECT}`;
@@ -149,7 +178,10 @@ async function main() {
   const num = (x: string | null) => (x == null ? undefined : Math.round(Number(x) * 1000) / 1000);
   const perIsp: Record<string, Record<string, DaySnap>> = {};
   for (const r of rows) {
-    const snap: DaySnap = { n: Number(r.n), bd: num(r.bd), bu: num(r.bu), li: num(r.li), ll: num(r.ll), ji: num(r.ji), jl: num(r.jl), pl: num(r.pl) };
+    const u = r.u == null ? undefined : Number(r.u);
+    const enough = u != null && u >= USER_MIN_N; // 이용자가 적은 날은 이용자 단위 값을 비운다
+    const snap: DaySnap = { n: Number(r.n), bd: num(r.bd), bu: num(r.bu), li: num(r.li), ll: num(r.ll), ji: num(r.ji), jl: num(r.jl), pl: num(r.pl),
+      s100: num(r.s100), sg: num(r.sg), gg: num(r.gg), vg: num(r.vg), u, ubd: enough ? num(r.ubd) : undefined, ubu: enough ? num(r.ubu) : undefined };
     for (const k of Object.keys(snap) as (keyof DaySnap)[]) if (snap[k] == null) delete snap[k];
     (perIsp[r.isp as string] ??= {})[String(Number(r.day))] = snap;
   }
@@ -161,7 +193,7 @@ async function main() {
   }
   const payload = {
     generatedAt: new Date().toISOString(),
-    unitNote: 'perIsp[id][dayMs(UTC 자정)] = { n:측정 수, bd/bu:Mbps, li/ll/ji/jl:ms, pl:% } — 그날 측정들의 중앙값',
+    unitNote: 'perIsp[id][dayMs(UTC 자정)] = { n:측정 수, bd/bu:Mbps, li/ll/ji/jl:ms, pl:% (그날 측정들의 중앙값), s100/sg/gg/vg: 기준 충족 측정 비율 %, u:이용자 수(같은 날·같은 주소), ubd/ubu: 이용자 단위 중앙값 Mbps(u<30이면 생략) }',
     source: 'measurement-lab.cloudflare.speedtest_speed1 (Cloudflare Speed Test 원자료)',
     perIsp,
   };
@@ -169,7 +201,7 @@ async function main() {
   for (const id of Object.keys(ISP_ASNS)) {
     const ks = Object.keys(perIsp[id]).map(Number).sort((a, b) => a - b);
     const last = perIsp[id][String(ks.at(-1))];
-    console.log(`[cfspeed-kr] ${id}: ${ks.length}일 (${new Date(ks[0]).toISOString().slice(0, 10)} ~ ${new Date(ks.at(-1)!).toISOString().slice(0, 10)}) 마지막 n=${last.n} 다운 ${last.bd} 업 ${last.bu}`);
+    console.log(`[cfspeed-kr] ${id}: ${ks.length}일 (${new Date(ks[0]).toISOString().slice(0, 10)} ~ ${new Date(ks.at(-1)!).toISOString().slice(0, 10)}) 마지막 n=${last.n} u=${last.u} 다운 ${last.bd}(이용자 ${last.ubd}) 업 ${last.bu} 100M↑ ${last.s100}%`);
   }
 }
 

@@ -284,3 +284,13 @@ aside.panel { position: sticky; top: 12px; align-self: start; }
 /* 측정 한계 등 유의점 한 줄 (출처 아래) */
 .cite-note { display: block; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); color: var(--text-dim); }
 .cite-note.cite-cum { color: var(--warn); font-weight: 600; }
+
+/* 순위 판정 배지(RankBadge, 2026-12-01) */
+.rank-badge{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:6px 0 2px;font-size:12px;cursor:help}
+.rank-label{color:var(--text-dim)}
+.rank-row{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px}
+.rank-chip{border:1.5px solid var(--c);background:var(--c);color:#fff;border-radius:999px;padding:0 8px;font-weight:700;white-space:nowrap;line-height:20px}
+.rank-chip small{font-weight:500;opacity:.9;margin-left:2px}
+.rank-op{display:inline-flex;flex-direction:column;align-items:center;line-height:1;font-weight:800;font-size:14px;padding:0 1px}
+.rank-op small{font-size:9.5px;font-weight:600}
+.rank-op.sig{color:var(--good)} .rank-op.tie{color:var(--text-dim);opacity:.7}

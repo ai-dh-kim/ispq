@@ -43,7 +43,8 @@ const MLAB_FIELD: Record<string, 'thr' | 'rtt' | 'loss' | 'hd' | 'k4' | 'rttFloo
 // Cloudflare Speed Test 캐시(collect-speedtest.ts가 하루 1회 생성): 일별 스냅샷.
 // perIsp[ispId][dayMs] = { bd,bu(Mbps), li,ll,ji,jl(ms), pl } — 버킷 시각 t는 그 날(UTC)의 값을 사용.
 const SPEED_CACHE = resolve(__dir, '../public/speedtest_cache.json');
-type SpeedSnap = { bd?: number; bu?: number; li?: number; ll?: number; ji?: number; jl?: number; pl?: number };
+type SpeedSnap = { bd?: number; bu?: number; li?: number; ll?: number; ji?: number; jl?: number; pl?: number;
+  s100?: number; sg?: number; gg?: number; vg?: number; ubd?: number; ubu?: number }; // 아래 6개는 국내 3사 하루치 캐시에만 있음
 type SpeedCache = { perIsp: Record<string, Record<string, SpeedSnap>> };
 async function loadSpeedCache(): Promise<SpeedCache | null> {
   try { return JSON.parse(await readFile(SPEED_CACHE, 'utf8')) as SpeedCache; }
@@ -53,7 +54,7 @@ async function loadSpeedCache(): Promise<SpeedCache | null> {
 // 위 Radar 캐시는 날짜별 값이 실제로 직전 90일 누적이라, 국내 3사는 이 캐시만 쓴다(Radar로 대체하지 않음 —
 // 하루치와 90일 누적이 한 선에 섞이면 안 되므로, 아직 안 들어온 최근 며칠은 빈칸으로 둔다).
 const CFSPEED_DAILY_CACHE = resolve(__dir, '../public/cfspeed_daily_cache.json');
-type DailySpeedCache = { perIsp: Record<string, Record<string, SpeedSnap & { n: number }>> };
+type DailySpeedCache = { perIsp: Record<string, Record<string, SpeedSnap & { n: number; u?: number }>> };
 async function loadDailySpeedCache(): Promise<DailySpeedCache | null> {
   try { return JSON.parse(await readFile(CFSPEED_DAILY_CACHE, 'utf8')) as DailySpeedCache; }
   catch { return null; }
@@ -62,7 +63,11 @@ async function loadDailySpeedCache(): Promise<DailySpeedCache | null> {
 // pl은 API 원값이 이미 %단위(실데이터 분포로 검증) → 변환 없음.
 const SPEED_FIELD: Record<string, keyof SpeedSnap> = {
   downloadBandwidth: 'bd', uploadBandwidth: 'bu', loadedLatency: 'll', jitter: 'ji', packetLoss: 'pl',
+  // 2026-12-01: 이용자 단위 속도·기준 충족 비율(국내 3사만 — 해외 Radar 캐시엔 없어 빈칸).
+  downloadBandwidthUser: 'ubd', uploadBandwidthUser: 'ubu', share100: 's100', streamingGood: 'sg', gamingGood: 'gg', voipGood: 'vg',
 };
+// 이용자 단위 지표는 표본 수로 측정 수(n) 대신 이용자 수(u)를 쓴다.
+const SPEED_USER_METRICS = new Set(['downloadBandwidthUser', 'uploadBandwidthUser']);
 
 // IQI 일별 스냅샷 캐시(collect-iqi.ts가 하루 1회 누적): Radar 이력 한계(~90일) 밖의
 // 과거 coarse(1일) 버킷을 채운다. 라이브 IQI가 있는 버킷은 라이브 우선.
@@ -168,6 +173,9 @@ const BASE: Record<string, { good: number; spread: number; busy: number }> = {
   bandwidth: { good: 950, spread: 0.2, busy: -0.25 },
   downloadBandwidth: { good: 900, spread: 0.2, busy: -0.25 }, // Speed Test 다운로드(IQI 대역폭과 별도)
   uploadBandwidth: { good: 480, spread: 0.25, busy: -0.3 }, // 업로드: 다운로드보다 낮고 최번시에 민감
+  downloadBandwidthUser: { good: 880, spread: 0.2, busy: -0.25 }, uploadBandwidthUser: { good: 470, spread: 0.25, busy: -0.3 },
+  share100: { good: 70, spread: 0.08, busy: -0.1 }, streamingGood: { good: 85, spread: 0.05, busy: -0.08 },
+  gamingGood: { good: 70, spread: 0.08, busy: -0.12 }, voipGood: { good: 80, spread: 0.06, busy: -0.1 },
   packetLoss: { good: 0.1, spread: 1.0, busy: 2.0 }, // Speed Test 패킷 손실(%): lossRate와 유사 특성
   loadedLatency: { good: 22, spread: 0.4, busy: 0.9 },   // 부하 중 지연: idle보다 높고 최번시에 크게 상승
   p25Throughput: { good: 600, spread: 0.2, busy: -0.28 }, // 하위 25% 처리량: 평균보다 낮고 최번시에 더 민감
@@ -191,7 +199,7 @@ const BASE: Record<string, { good: number; spread: number; busy: number }> = {
   niaDl1g: { good: 800, spread: 0.1, busy: -0.1 }, niaUl1g: { good: 800, spread: 0.1, busy: -0.1 },
   niaDl10g: { good: 5000, spread: 0.1, busy: -0.1 }, niaUl10g: { good: 5000, spread: 0.1, busy: -0.1 },
 };
-const HIGHER_IS_BETTER = new Set(['bandwidth', 'downloadBandwidth', 'uploadBandwidth', 'p25Throughput', 'meanThroughput', 'peakCapacity', 'ipv6', 'rpkiValid', 'dnssec', 'nfHd', 'nf4k', 'nfSpeedIndex', 'steamDownload',
+const HIGHER_IS_BETTER = new Set(['bandwidth', 'downloadBandwidth', 'uploadBandwidth', 'downloadBandwidthUser', 'uploadBandwidthUser', 'share100', 'streamingGood', 'gamingGood', 'voipGood', 'p25Throughput', 'meanThroughput', 'peakCapacity', 'ipv6', 'rpkiValid', 'dnssec', 'nfHd', 'nf4k', 'nfSpeedIndex', 'steamDownload',
   'niaDl100', 'niaUl100', 'niaDl500', 'niaUl500', 'niaDl1g', 'niaUl1g', 'niaDl10g', 'niaUl10g']);
 // 0~100%로 상한이 있는 지표 (생성 시 100 초과 클리핑).
 const PCT_CAPPED = new Set(
@@ -545,7 +553,7 @@ async function main() {
           const spReal = spField
             ? (speedDaily?.perIsp?.[isp.id] ? spDailyCell?.[spField] : speed?.perIsp?.[isp.id]?.[String(Math.floor(t / DAY) * DAY)]?.[spField])
             : undefined;
-          const spN = spDailyCell?.n ?? null;
+          const spN = (SPEED_USER_METRICS.has(metric.id) ? spDailyCell?.u : spDailyCell?.n) ?? null;
           const mlField = MLAB_FIELD[metric.id];
           const mlReal = mlField ? mlab?.perIsp?.[isp.id]?.[g.key]?.[mlField]?.[String(t)] : undefined;
           const nfReal = metric.id === 'nfSpeedIndex' ? nfSpeedAt(netflix?.get(isp.id), t) : undefined;

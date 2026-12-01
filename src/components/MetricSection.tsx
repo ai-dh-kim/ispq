@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import MetricChart from './MetricChart.tsx';
+import RankBadge from './RankBadge.tsx';
 import { METRIC_BY_ID } from '../data/metrics.ts';
 import { VIEWS, RANGES, TRENDS, T, type ViewKey, type RangeKey } from '../config.ts';
 import type { QualityData } from '../types.ts';
@@ -102,6 +103,7 @@ export default function MetricSection(props: Props) {
           <span className="trend-text">{trend ? T.trendNotice(trend) : T.trendOffNotice}</span>
         </div>
       )}
+      <RankBadge metricId={metricId} data={data} selectedIsps={selectedIsps} range={range} colorIndex={props.colorIndex} />
       <MetricChart {...props} trendDays={trend} />
     </section>
   );
