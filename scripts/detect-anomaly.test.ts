@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluate, emptyState, buildMailHtml, buildReport, digestData, prevWeekWindow, chartGuides, weekDeviations, TRIGGERS, CACHE_NAMES, KR3, type AlertState } from './detect-anomaly.ts';
+import { evaluate, emptyState, buildMailHtml, buildReport, digestData, prevWeekWindow, splitActive, chartGuides, weekDeviations, TRIGGERS, CACHE_NAMES, KR3, type AlertState } from './detect-anomaly.ts';
 import { extractSeries, weeklyChartSvg, svgToPng, renderWeeklyCharts, CHART_ISPS } from './weekly-charts.ts';
 import { tmpdir } from 'node:os';
 import type { QualityData } from '../src/types.ts';
@@ -142,7 +142,17 @@ async function main() {
     const html = buildMailHtml(rr, d, caches, now, { test: true });
     ok(html.includes('신규 발동') && html.includes('A1:kt:rise') && html.includes('테스트 발송') && html.includes('발동 중'), 'HTML 메일: 발동 카드·활성 상태·테스트 표기');
     const w = prevWeekWindow(now), wk = buildMailHtml({ ...rr, events: [] }, d, caches, now, { week: w });
-    ok(html.includes('활성 알림') && Object.keys(rr.state.active).length > 0 && !wk.includes('활성 알림'), '활성 알림: 일별 메일엔 있고 주간 요약엔 없음'); }
+    ok([html, wk].every((h) => h.includes('신규 알림 1건') && h.includes('과거 알림 0건')), '갓 발동한 알림은 신규(일별·주간 메일 모두)');
+    // KST 날짜로 13일째까지 신규, 14일째부터 과거. 기준은 since가 아니라 발동 시각.
+    const at = (iso: string) => { const st = clone(rr.state); st.history = [{ ...st.history.at(-1)!, at: iso }]; return st; };
+    const st = at('2026-12-21T00:22:43Z'); // 12/21 09:22 KST 발동
+    const d13 = splitActive(st, Date.parse('2027-01-03T14:59:00Z')), d14 = splitActive(st, Date.parse('2027-01-03T21:15:00Z')); // 1/3 23:59 · 1/4 06:15 KST
+    ok(d13.fresh.length === 1 && d13.fresh[0].days === 13 && !d13.past.length, '13일째는 신규');
+    ok(!d14.fresh.length && d14.past.length === 1 && d14.past[0].days === 14, '14일째(월요일 주간 메일 시각)부터 과거');
+    const refire = clone(st); refire.history.unshift({ ...st.history[0], at: '2026-11-01T00:00:00Z' });
+    ok(splitActive(refire, Date.parse('2026-12-28T00:00:00Z')).fresh.length === 1, '해소 후 재발동하면 마지막 발동일 기준으로 다시 신규');
+    const noHist = clone(st); noHist.history = [];
+    ok(Object.values(splitActive(noHist, now)).flat().length === 1, '이력이 없으면 since로 대신 계산'); }
 
   console.log('\n[7] 주간 요약 (지난주 월~일 창)');
   { // 2026-09-09(수) 09:00 KST → 지난주 = 8/31(월)~9/6(일)
