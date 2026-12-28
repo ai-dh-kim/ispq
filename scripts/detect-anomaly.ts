@@ -443,6 +443,26 @@ export function chartGuides(data: QualityData, week: WeekWindow): Record<string,
 }
 const weekEvents = (state: AlertState, week: WeekWindow) => state.history.filter((e) => { const t = Date.parse(e.at) + 9 * HOUR; return t >= week.from && t < week.to; });
 
+// 메일·보고서의 '신규 알림' 목록(2026-12-29 사용자 요청: '지난주 이벤트'와 '신규 알림'이 같은 내용을 두 번 보여 줘 하나로 합침).
+//   = 지난주 이벤트(주간) + 이번 실행 이벤트 + 알린 지 PAST_DAYS일이 안 된 미해소 알림(지난주보다 앞서 알린 것도 빠지지 않게). 최신순.
+export interface NewsItem extends AlertEvent { atKst: string; since: string | null }
+export function newsItems(r: EvalResult, now: number, week?: WeekWindow): { fires: NewsItem[]; clears: NewsItem[] } {
+  const sp = splitActive(r.state, now);
+  const id = (e: { at: string; type: string; key: string }) => `${e.at}|${e.type}|${e.key}`;
+  const m = new Map<string, AlertEvent>();
+  for (const e of [...(week ? weekEvents(r.state, week) : []), ...r.events]) m.set(id(e), e);
+  for (const a of sp.fresh) {
+    if ([...m.values()].some((e) => e.type === 'fire' && e.key === a.key)) continue;
+    const at = r.state.history.filter((h) => h.key === a.key && h.type === 'fire').sort((x, y) => Date.parse(y.at) - Date.parse(x.at))[0]?.at ?? a.since;
+    m.set(id({ at, type: 'fire', key: a.key }), { at, type: 'fire', key: a.key, trigger: a.trigger, target: a.target, value: a.value, detail: a.detail });
+  }
+  const items = [...m.values()].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).map((e): NewsItem => ({
+    ...e, atKst: new Date(Date.parse(e.at) + 9 * HOUR).toISOString().slice(0, 16).replace('T', ' '),
+    since: e.type === 'fire' ? r.state.active[e.key]?.since.slice(0, 10) ?? null : null,
+  }));
+  return { fires: items.filter((e) => e.type === 'fire'), clears: items.filter((e) => e.type === 'clear') };
+}
+
 // Step Summary(markdown)용
 export function digest(data: QualityData, cacheGeneratedAt: Record<string, string | null>, now: number, week?: WeekWindow): string {
   const dg = digestData(data, cacheGeneratedAt, now, week);
@@ -457,18 +477,13 @@ export function digest(data: QualityData, cacheGeneratedAt: Record<string, strin
 
 export function buildReport(r: EvalResult, data: QualityData, cacheGeneratedAt: Record<string, string | null>, now: number, week?: WeekWindow): string {
   const kst = new Date(now).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' });
-  const fired = r.events.filter((e) => e.type === 'fire'), cleared = r.events.filter((e) => e.type === 'clear');
   const out: string[] = [`# ${week ? `주간 요약 (${week.label})` : '품질 이상 알림 판정'} — ${kst} KST`, ''];
-  if (week) { const ev = weekEvents(r.state, week); out.push(`## 지난주 이벤트 ${ev.length}건`); for (const e of ev) out.push(`- ${e.at.slice(0, 10)} ${e.type === 'fire' ? '발동' : '해소'} **${e.key}** — ${e.detail}`); if (!ev.length) out.push('- 없음'); out.push(''); }
-  if (fired.length) { out.push(`## 🔴 신규 발동 ${fired.length}건`); for (const e of fired) out.push(`- **${e.key}** — ${e.detail}`); out.push(''); }
-  if (cleared.length) { out.push(`## 🟢 해소 ${cleared.length}건`); for (const e of cleared) out.push(`- **${e.key}** — ${e.detail}`); out.push(''); }
-  if (!r.events.length) out.push('## 신규 이벤트 없음', '');
-  const act = splitActive(r.state, now);
-  for (const [title, rows] of [['신규 알림', act.fresh], ['과거 알림', act.past]] as const) {
-    out.push(`## ${title} ${rows.length}건`);
-    for (const a of rows) out.push(`- ${a.key} (${a.firedDay} 알림 · ${a.days}일 경과 · 이상 시작 ${a.since.slice(0, 10)}) — ${a.detail}`);
-    if (!rows.length) out.push('- 없음');
-  }
+  const news = newsItems(r, now, week), past = splitActive(r.state, now).past;
+  const list = (title: string, rows: string[]) => { out.push(`## ${title} ${rows.length}건`, ...(rows.length ? rows : ['- 없음'])); };
+  const newsLine = (e: NewsItem) => `- **${e.key}** (알림 발생 ${e.atKst} KST${e.since ? ` · 이상 시작 ${e.since}` : ''}) — ${e.detail}`;
+  list('신규 알림', news.fires.map(newsLine));
+  if (news.clears.length) list('해소', news.clears.map(newsLine));
+  list('과거 알림', past.map((a) => `- ${a.key} (${a.firedDay} 알림 · ${a.days}일 경과 · 이상 시작 ${a.since.slice(0, 10)}) — ${a.detail}`));
   if (week) {
     const devs = weekDeviations(data, week, CHART_SPECS.map((s) => s.id));
     out.push('', '### 지난주 이탈 Top 5 (하루 단위 · 같은 요일 평소값 대비)');
@@ -501,7 +516,7 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
   const act = splitActive(r.state, now);
   const week = opts.week;
   const dg = digestData(data, cacheGeneratedAt, now, week);
-  const wev = week ? weekEvents(r.state, week) : [];
+  const news = newsItems(r, now, week);
   const devs = week ? weekDeviations(data, week, CHART_SPECS.map((s) => s.id)) : [];
   const freshState = (f: DigestData['fresh'][number]) => f.ageH == null ? 'none' : f.ageH >= f.limitH ? 'over' : f.ageH >= f.limitH * 0.5 ? 'warn' : 'ok';
   const freshBad = dg.fresh.filter((f) => freshState(f) === 'over' || freshState(f) === 'none').length;
@@ -511,9 +526,9 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
     `<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;color:${color};background:${bg};white-space:nowrap;${FONT}">${esc(text)}</span>`;
   const status = fired.length ? chip(`사건 ${fired.length}건`, C.bad, C.badSoft)
     : cleared.length ? chip(`해소 ${cleared.length}건`, C.good, C.goodSoft)
-    : act.fresh.length ? chip(`신규 알림 ${act.fresh.length}건`, C.warn, C.warnSoft)
+    : news.fires.length ? chip(`신규 알림 ${news.fires.length}건`, C.warn, C.warnSoft)
     : act.past.length ? chip(`과거 알림 ${act.past.length}건 지속`, C.ops, C.opsSoft)
-    : week ? chip(wev.length ? `지난주 이벤트 ${wev.length}건` : '지난주 이상 없음', wev.length ? C.warn : C.good, wev.length ? C.warnSoft : C.goodSoft)
+    : week ? chip('지난주 이상 없음', C.good, C.goodSoft)
     : chip('이상 없음', C.good, C.goodSoft);
   const tile = (num: string, lab: string, color: string) =>
     `<td width="25%" style="padding:0 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:10px 12px;background:${C.card};border:1px solid ${C.line};border-left:3px solid ${color};border-radius:6px">` +
@@ -525,11 +540,12 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
   const td = (html: string, extra = '') => `<td style="padding:7px 10px;font-size:12.5px;color:${C.ink};border-bottom:1px solid ${C.line};${FONT}${extra}">${html}</td>`;
   const table = (inner: string) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.card};border:1px solid ${C.line};border-radius:6px;border-collapse:separate;overflow:hidden">${inner}</table>`;
 
-  // 이벤트 카드
-  const eventCard = (e: AlertEvent) => { const f = e.type === 'fire'; return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 8px"><tr><td style="padding:10px 12px;background:${f ? C.badSoft : C.goodSoft};border-left:4px solid ${f ? C.bad : C.good};border-radius:6px;${FONT}">` +
-    `<div style="font-size:11px;font-weight:700;color:${f ? C.bad : C.good}">${f ? '🔴 신규 발동' : '🟢 해소'} · ${esc(e.key)}</div><div style="font-size:13px;color:${C.ink};margin-top:3px">${esc(e.detail)}</div></td></tr></table>`; };
-  const eventsHtml = r.events.length ? r.events.map(eventCard).join('')
-    : `<div style="padding:10px 12px;background:${C.card};border:1px solid ${C.line};border-radius:6px;font-size:13px;color:${C.soft};${FONT}">신규 이벤트 없음 — 모든 트리거가 정상 범위입니다.</div>`;
+  // 신규 알림 카드 — 발생 일시(KST) 포함
+  const eventCard = (e: NewsItem) => { const f = e.type === 'fire'; return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 8px"><tr><td style="padding:10px 12px;background:${f ? C.badSoft : C.goodSoft};border-left:4px solid ${f ? C.bad : C.good};border-radius:6px;${FONT}">` +
+    `<div style="font-size:11px;font-weight:700;color:${f ? C.bad : C.good}">${f ? '🔴 신규 발동' : '🟢 해소'} · ${esc(e.key)}</div><div style="font-size:13px;color:${C.ink};margin-top:3px">${esc(e.detail)}</div>` +
+    `<div style="font-size:11.5px;color:${C.soft};margin-top:4px">${f ? '알림 발생' : '해소'} <b>${esc(e.atKst)}</b> KST${e.since ? ` · 이상 시작 ${esc(e.since)}` : ''}</div></td></tr></table>`; };
+  const newsHtml = news.fires.length + news.clears.length ? [...news.fires, ...news.clears].map(eventCard).join('')
+    : `<div style="padding:10px 12px;background:${C.card};border:1px solid ${C.line};border-radius:6px;font-size:13px;color:${C.soft};${FONT}">신규 알림 없음</div>`;
   const activeHtml = (rows: ActiveRow[]) => rows.length ? table(rows.map((a) => `<tr>${td(`<b>${esc(a.key)}</b><div style="font-size:11px;color:${C.faint}">${esc(a.firedDay)} 알림 · ${a.days}일 경과<br>이상 시작 ${esc(a.since.slice(0, 10))}</div>`, 'white-space:nowrap')}${td(esc(a.detail))}</tr>`).join(''))
     : `<div style="font-size:12.5px;color:${C.soft};${FONT}">없음</div>`;
 
@@ -545,8 +561,6 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
   };
   const ranksHtml = table(`<tr>${th(week ? `지표 (지난주 ${week.label} 평균)` : '지표 (최근 7일 평균)')}${KR3.map((i) => th(ispName(i), 'text-align:left;width:22%')).join('')}</tr>` +
     dg.ranks.map((m) => `<tr>${td(`<b>${esc(m.short)}</b>`)}${m.cells.map((c) => rankCell(c, m.unit, m.hib)).join('')}</tr>`).join(''));
-  const weekEventsHtml = wev.length ? wev.map(eventCard).join('')
-    : `<div style="padding:10px 12px;background:${C.card};border:1px solid ${C.line};border-radius:6px;font-size:13px;color:${C.soft};${FONT}">지난주 발동·해소 이벤트 없음 — 트리거 전부 정상 범위였습니다.</div>`;
   // 이탈 Top N — 평균이 지우는 하루 튐. 트리거가 안 울린 것(지속 조건 미달)도 여기엔 보인다.
   const devHtml = devs.length
     ? table(`<tr>${th('날짜', 'width:10%')}${th('지표', 'width:30%')}${th('대상', 'width:12%')}${th('그날 값', 'text-align:right;width:14%')}${th('평소(같은 요일)', 'text-align:right;width:16%')}${th('이탈', 'text-align:right;width:18%')}</tr>` +
@@ -602,12 +616,11 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
     `<tr><td style="padding:0 0 12px;border-bottom:3px solid ${C.accent}"><div style="font-size:11px;letter-spacing:.12em;color:${C.accent};font-weight:700;${FONT}">ISP 품질 대시보드 · ${week ? '주간 요약' : '자동 알림'}${opts.test ? ' · 테스트 발송' : ''}</div>` +
     `<div style="font-size:20px;font-weight:700;color:${C.ink};margin:4px 0 6px;${FONT}">${week ? `주간 요약 — 지난주 ${esc(week.label)}` : '품질 이상 알림 판정'}</div><div style="font-size:12px;color:${C.faint};${FONT}">${esc(kst)} KST &nbsp; ${status}</div></td></tr>` +
     `<tr><td style="padding:14px 0 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>` +
-    (week ? tile(String(wev.length), '지난주 이벤트', wev.length ? C.warn : C.accent) : tile(String(fired.length), '신규 발동', fired.length ? C.bad : C.accent)) +
-    tile(`${act.fresh.length} · ${act.past.length}`, '알림 신규 · 과거', act.fresh.length ? C.warn : act.past.length ? C.ops : C.accent) +
+    tile(String(news.fires.length), '신규 알림', news.fires.length ? C.warn : C.accent) +
+    tile(String(act.past.length), '과거 알림', act.past.length ? C.ops : C.accent) +
     tile(freshBad ? `${freshBad} 초과` : freshWarn ? `${freshWarn} 주의` : '정상', '수집 신선도', freshBad ? C.bad : freshWarn ? C.warn : C.good) + tile(String(r.checks.length), '판정 항목', C.accent) +
     `</tr></table></td></tr>` +
-    (week ? section(`지난주 이벤트 (${week.label})`, weekEventsHtml) + (r.events.length ? section('오늘 신규 이벤트', eventsHtml) : '') : section('이벤트', eventsHtml)) +
-    section(`신규 알림 ${act.fresh.length}건`, activeHtml(act.fresh), `알린 지 ${PAST_DAYS}일이 안 된, 아직 해소되지 않은 알림`) +
+    section(`신규 알림 ${news.fires.length}건${news.clears.length ? ` · 해소 ${news.clears.length}건` : ''}`, newsHtml) +
     section(`과거 알림 ${act.past.length}건`, activeHtml(act.past), `알린 지 ${PAST_DAYS}일이 지났지만 아직 해소되지 않은 알림 · 해소되면 사라집니다`) +
     section('국내 3사 대표 지표 순위', ranksHtml, week ? `지난주 ${week.label} 일별 집계 평균 · 1위 초록 · 꼴찌 빨강 · 화살표는 전전주 대비 변화(초록=개선, 빨강=악화)` : '종합지표 패널과 같은 계산 · 1위 초록 · 꼴찌 빨강') +
     (week ? section('지난주 이탈 Top 5 — 하루 단위', devHtml, '위 순위는 7일 평균이라 하루짜리 튐이 묻힙니다. 여기는 그 주의 가장 큰 단일일 이탈을 같은 요일 평소값과 비교해 보여 줍니다(요일 효과 제거). 트리거가 안 울렸어도(지속 조건 미달) 보입니다.') : '') +
@@ -646,12 +659,12 @@ async function main() {
 
   // 워크플로 출력: 신규 이벤트 수 · 주간 여부 · 메일 제목
   const fired = r.events.filter((e) => e.type === 'fire');
-  const act = splitActive(r.state, now), actLabel = `신규 알림 ${act.fresh.length}건 · 과거 알림 ${act.past.length}건`;
+  const actLabel = `신규 알림 ${newsItems(r, now, week).fires.length}건 · 과거 알림 ${splitActive(r.state, now).past.length}건`;
   const subject = fired.length
     ? `[ISPQ 알림] ${fired.map((e) => e.key).join(', ')}${week ? ` · 주간 요약 ${week.label}` : ''}`
     : r.events.length ? `[ISPQ 해소] ${r.events.map((e) => e.key).join(', ')}${week ? ` · 주간 요약 ${week.label}` : ''}`
-    : week ? `[ISPQ 주간 요약] ${week.label} · 이벤트 ${weekEvents(r.state, week).length}건 · ${actLabel}`
-    : `[ISPQ 판정] 이벤트 없음 · ${actLabel}`;
+    : week ? `[ISPQ 주간 요약] ${week.label} · ${actLabel}`
+    : `[ISPQ 판정] ${actLabel}`;
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, `new_events=${r.events.length}\nfired=${fired.length}\nweekly=${weekly}\nsubject=${subject}\nreport=${REPORT_FILE}\nreport_html=${REPORT_HTML}\n`);
   }

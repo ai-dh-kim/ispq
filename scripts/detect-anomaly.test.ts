@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluate, emptyState, buildMailHtml, buildReport, digestData, prevWeekWindow, splitActive, chartGuides, weekDeviations, TRIGGERS, CACHE_NAMES, KR3, type AlertState } from './detect-anomaly.ts';
+import { evaluate, emptyState, buildMailHtml, buildReport, digestData, prevWeekWindow, splitActive, newsItems, chartGuides, weekDeviations, TRIGGERS, CACHE_NAMES, KR3, type AlertState } from './detect-anomaly.ts';
 import { extractSeries, weeklyChartSvg, svgToPng, renderWeeklyCharts, CHART_ISPS } from './weekly-charts.ts';
 import { tmpdir } from 'node:os';
 import type { QualityData } from '../src/types.ts';
@@ -142,7 +142,7 @@ async function main() {
     const html = buildMailHtml(rr, d, caches, now, { test: true });
     ok(html.includes('신규 발동') && html.includes('A1:kt:rise') && html.includes('테스트 발송') && html.includes('발동 중'), 'HTML 메일: 발동 카드·활성 상태·테스트 표기');
     const w = prevWeekWindow(now), wk = buildMailHtml({ ...rr, events: [] }, d, caches, now, { week: w });
-    ok([html, wk].every((h) => h.includes('신규 알림 1건') && h.includes('과거 알림 0건')), '갓 발동한 알림은 신규(일별·주간 메일 모두)');
+    ok([html, wk].every((h) => h.includes('신규 알림 1건') && h.includes('과거 알림 0건') && h.split('🔴 신규 발동 · A1:kt:rise').length === 2 && h.includes('알림 발생 <b>') && !h.includes('지난주 이벤트')), '갓 발동한 알림은 신규(일별·주간 메일 모두)');
     // KST 날짜로 13일째까지 신규, 14일째부터 과거. 기준은 since가 아니라 발동 시각.
     const at = (iso: string) => { const st = clone(rr.state); st.history = [{ ...st.history.at(-1)!, at: iso }]; return st; };
     const st = at('2026-12-21T00:22:43Z'); // 12/21 09:22 KST 발동
@@ -152,7 +152,13 @@ async function main() {
     const refire = clone(st); refire.history.unshift({ ...st.history[0], at: '2026-11-01T00:00:00Z' });
     ok(splitActive(refire, Date.parse('2026-12-28T00:00:00Z')).fresh.length === 1, '해소 후 재발동하면 마지막 발동일 기준으로 다시 신규');
     const noHist = clone(st); noHist.history = [];
-    ok(Object.values(splitActive(noHist, now)).flat().length === 1, '이력이 없으면 since로 대신 계산'); }
+    ok(Object.values(splitActive(noHist, now)).flat().length === 1, '이력이 없으면 since로 대신 계산');
+    // 신규 알림 목록: 지난주에 알린 것은 한 번만, 지난주보다 앞서 알렸어도 14일이 안 됐으면 포함, 14일이 지나면 제외
+    const list = (iso: string, nowIso: string) => { const t = Date.parse(nowIso); return newsItems({ ...rr, events: [], state: at(iso) }, t, prevWeekWindow(t)).fires; };
+    const lw = list('2026-12-21T00:22:43Z', '2026-12-27T22:00:00Z');
+    ok(lw.length === 1 && lw[0].atKst === '2026-12-21 09:22' && !!lw[0].since, `지난주 알림 1번만 · 발생 일시 ${lw[0]?.atKst}`);
+    ok(list('2026-12-20T00:22:43Z', '2026-12-29T00:00:00Z').length === 1, '지난주 이전이라도 14일 미만 미해소면 포함');
+    ok(list('2026-12-01T00:22:43Z', '2026-12-29T00:00:00Z').length === 0, '14일 지난 알림은 신규 목록에서 빠짐'); }
 
   console.log('\n[7] 주간 요약 (지난주 월~일 창)');
   { // 2026-09-09(수) 09:00 KST → 지난주 = 8/31(월)~9/6(일)
@@ -171,9 +177,9 @@ async function main() {
     ok(n === 7 && Math.abs((kt.v ?? 0) - s / n) < 1e-9, `kt 다운로드 지난주 평균 ${kt.v?.toFixed(1)} (버킷 ${n}개) = 수동 계산`);
     ok(dl.cells.every((c) => c.rank != null && c.delta != null) && new Set(dl.cells.map((c) => c.rank)).size === 3, `순위 1~3 부여 · 전전주 대비 Δ 계산: ${dl.cells.map((c) => `${c.isp}=${c.rank}위 ${c.delta!.toFixed(1)}%`).join(' ')}`);
     const html = buildMailHtml(base, real, caches, now, { week: w });
-    ok(html.includes('주간 요약 — 지난주 8/31(월)~9/6(일)') && html.includes('지난주 이벤트') && /[▲▼]|보합/.test(html), 'HTML 주간 요약: 제목·지난주 이벤트·Δ 표시');
+    ok(html.includes('주간 요약 — 지난주 8/31(월)~9/6(일)') && html.includes('신규 알림 없음') && /[▲▼]|보합/.test(html), 'HTML 주간 요약: 제목·신규 알림·Δ 표시');
     const md = buildReport(base, real, caches, now, w);
-    ok(md.startsWith('# 주간 요약 (8/31(월)~9/6(일))') && md.includes('지난주 이벤트 0건'), 'markdown 주간 요약 제목·이벤트 수'); }
+    ok(md.startsWith('# 주간 요약 (8/31(월)~9/6(일))') && md.includes('신규 알림 0건'), 'markdown 주간 요약 제목·신규 알림 수'); }
 
   console.log('\n[8] 주간 추이 차트 (SVG → PNG)');
   { const w = prevWeekWindow(Date.UTC(2026, 8, 9, 0, 0));
