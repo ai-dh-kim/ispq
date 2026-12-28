@@ -140,7 +140,9 @@ async function main() {
     ok(base.checks.every((c) => c.metric && c.meaning), '모든 판정 항목에 지표명·의미 존재'); }
   { const d = clone(real); patchTail(d, 'kt', 'ipv6', 3, () => 5); const rr = run(d);
     const html = buildMailHtml(rr, d, caches, now, { test: true });
-    ok(html.includes('신규 발동') && html.includes('A1:kt:rise') && html.includes('테스트 발송') && html.includes('발동 중'), 'HTML 메일: 발동 카드·활성 상태·테스트 표기'); }
+    ok(html.includes('신규 발동') && html.includes('A1:kt:rise') && html.includes('테스트 발송') && html.includes('발동 중'), 'HTML 메일: 발동 카드·활성 상태·테스트 표기');
+    const w = prevWeekWindow(now), wk = buildMailHtml({ ...rr, events: [] }, d, caches, now, { week: w });
+    ok(html.includes('활성 알림') && Object.keys(rr.state.active).length > 0 && !wk.includes('활성 알림'), '활성 알림: 일별 메일엔 있고 주간 요약엔 없음'); }
 
   console.log('\n[7] 주간 요약 (지난주 월~일 창)');
   { // 2026-09-09(수) 09:00 KST → 지난주 = 8/31(월)~9/6(일)

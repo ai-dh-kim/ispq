@@ -495,11 +495,11 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
     `<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;color:${color};background:${bg};white-space:nowrap;${FONT}">${esc(text)}</span>`;
   const status = fired.length ? chip(`사건 ${fired.length}건`, C.bad, C.badSoft)
     : cleared.length ? chip(`해소 ${cleared.length}건`, C.good, C.goodSoft)
-    : act.length ? chip(`활성 알림 ${act.length}건 유지`, C.warn, C.warnSoft)
+    : act.length && !week ? chip(`활성 알림 ${act.length}건 유지`, C.warn, C.warnSoft)
     : week ? chip(wev.length ? `지난주 이벤트 ${wev.length}건` : '지난주 이상 없음', wev.length ? C.warn : C.good, wev.length ? C.warnSoft : C.goodSoft)
     : chip('이상 없음', C.good, C.goodSoft);
   const tile = (num: string, lab: string, color: string) =>
-    `<td width="25%" style="padding:0 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:10px 12px;background:${C.card};border:1px solid ${C.line};border-left:3px solid ${color};border-radius:6px">` +
+    `<td width="${week ? '33%' : '25%'}" style="padding:0 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:10px 12px;background:${C.card};border:1px solid ${C.line};border-left:3px solid ${color};border-radius:6px">` +
     `<div style="font-size:21px;font-weight:700;color:${C.ink};${FONT}">${esc(num)}</div><div style="font-size:11px;color:${C.soft};${FONT}">${esc(lab)}</div></td></tr></table></td>`;
   const section = (title: string, body: string, sub = '') =>
     `<tr><td style="padding:18px 0 0"><div style="font-size:14px;font-weight:700;color:${C.ink};${FONT}">${esc(title)}</div>` +
@@ -586,11 +586,11 @@ export function buildMailHtml(r: EvalResult, data: QualityData, cacheGeneratedAt
     `<div style="font-size:20px;font-weight:700;color:${C.ink};margin:4px 0 6px;${FONT}">${week ? `주간 요약 — 지난주 ${esc(week.label)}` : '품질 이상 알림 판정'}</div><div style="font-size:12px;color:${C.faint};${FONT}">${esc(kst)} KST &nbsp; ${status}</div></td></tr>` +
     `<tr><td style="padding:14px 0 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>` +
     (week ? tile(String(wev.length), '지난주 이벤트', wev.length ? C.warn : C.accent) : tile(String(fired.length), '신규 발동', fired.length ? C.bad : C.accent)) +
-    tile(String(act.length), '활성 알림', act.length ? C.warn : C.accent) +
+    (week ? '' : tile(String(act.length), '활성 알림', act.length ? C.warn : C.accent)) + // 주간 요약에선 활성 알림을 싣지 않는다(2026-12-29 사용자 요청)
     tile(freshBad ? `${freshBad} 초과` : freshWarn ? `${freshWarn} 주의` : '정상', '수집 신선도', freshBad ? C.bad : freshWarn ? C.warn : C.good) + tile(String(r.checks.length), '판정 항목', C.accent) +
     `</tr></table></td></tr>` +
     (week ? section(`지난주 이벤트 (${week.label})`, weekEventsHtml) + (r.events.length ? section('오늘 신규 이벤트', eventsHtml) : '') : section('이벤트', eventsHtml)) +
-    section('활성 알림', activeHtml) +
+    (week ? '' : section('활성 알림', activeHtml)) +
     section('국내 3사 대표 지표 순위', ranksHtml, week ? `지난주 ${week.label} 일별 집계 평균 · 1위 초록 · 꼴찌 빨강 · 화살표는 전전주 대비 변화(초록=개선, 빨강=악화)` : '종합지표 패널과 같은 계산 · 1위 초록 · 꼴찌 빨강') +
     (week ? section('지난주 이탈 Top 5 — 하루 단위', devHtml, '위 순위는 7일 평균이라 하루짜리 튐이 묻힙니다. 여기는 그 주의 가장 큰 단일일 이탈을 같은 요일 평소값과 비교해 보여 줍니다(요일 효과 제거). 트리거가 안 울렸어도(지속 조건 미달) 보입니다.') : '') +
     (week && opts.charts?.length ? section('지표별 지난주 추이 + 트리거 판정', metricCards, `진한 선·점 = 지난주 ${week.label} · 연한 선 = 1주 전 · 더 연한 선 = 2주 전 · 빨간 점선 = 아래 표의 트리거 임계값(상대 조건은 28일 기준선으로 환산) · 패널 눈금은 공유, 사업자 간 수준이 5배 이상 벌어지면 개별(own scale)`) : '') +
@@ -631,7 +631,7 @@ async function main() {
   const subject = fired.length
     ? `[ISPQ 알림] ${fired.map((e) => e.key).join(', ')}${week ? ` · 주간 요약 ${week.label}` : ''}`
     : r.events.length ? `[ISPQ 해소] ${r.events.map((e) => e.key).join(', ')}${week ? ` · 주간 요약 ${week.label}` : ''}`
-    : week ? `[ISPQ 주간 요약] ${week.label} · 이벤트 ${weekEvents(r.state, week).length}건 · 활성 ${Object.keys(r.state.active).length}건`
+    : week ? `[ISPQ 주간 요약] ${week.label} · 이벤트 ${weekEvents(r.state, week).length}건`
     : `[ISPQ 판정] 이벤트 없음 · 활성 ${Object.keys(r.state.active).length}건`;
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, `new_events=${r.events.length}\nfired=${fired.length}\nweekly=${weekly}\nsubject=${subject}\nreport=${REPORT_FILE}\nreport_html=${REPORT_HTML}\n`);
